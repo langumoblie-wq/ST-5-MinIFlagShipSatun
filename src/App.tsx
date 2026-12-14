@@ -9,12 +9,12 @@ import {
   HeartPulse, Smile, Sparkles, ClipboardList, LayoutDashboard, UserSquare2, Star,
   ShieldAlert, Lightbulb, UserCheck, HelpCircle, BarChart2, Layers, RefreshCw, Database, Download, Terminal,
   Brain, Gamepad2, Zap, ShieldOff, Footprints, Flame, Bot, Printer, X, Trophy, Target, Pencil, Filter, ChevronDown, ChevronUp, TrendingDown, Minus,
-  Search, Calendar, ArrowRight, History, ChevronLeft, ChevronsLeft, ChevronsRight, Eye, EyeOff
+  Search, Calendar, ArrowRight, History, ChevronLeft, ChevronsLeft, ChevronsRight, Eye, EyeOff, Copy, Check
 } from 'lucide-react';
 
 import { GAS_URL, gasRequest, getFirestore, doc, setDoc, getDoc, getDocs, onSnapshot, addDoc, updateDoc, deleteDoc, collection } from './lib/gasDb';
 import { 
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, Cell,
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, Cell, LabelList,
   Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, AreaChart, Area, ReferenceLine, ReferenceArea,
   PieChart as RechartsPieChart, Pie
 } from 'recharts';
@@ -2077,6 +2077,11 @@ function FollowUpTrackerView({
   const [selectedRisk, setSelectedRisk] = useState<string>('all'); // 'all', 'Low', 'Medium', 'High', 'Severe'
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [viewingBehaviorSelections, setViewingBehaviorSelections] = useState<any>(null);
+
+  // ตัวกรองรอบการประเมินสำหรับกล่องสรุปสุขภาพจิตแยกสี (ST-5 Color Summary by Round)
+  const [mentalSummaryRound, setMentalSummaryRound] = useState<string>('latest'); // 'latest', '1', '2', '3', ...
+  const [expandedColorGroup, setExpandedColorGroup] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState<boolean>(false);
   
   // Pagination State
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -2086,6 +2091,10 @@ function FollowUpTrackerView({
   useEffect(() => {
     setCurrentPage(1);
   }, [activeTab, selectedRound, selectedTrend, selectedRisk, searchQuery, selectedAffiliation, pageSize]);
+
+  useEffect(() => {
+    setExpandedColorGroup(null);
+  }, [mentalSummaryRound, selectedAffiliation]);
 
   // ฟังก์ชันแปลง Timestamp ให้อยู่ในรูปตัวเลข (Milliseconds) อย่างปลอดภัย
   const getSafeTimestamp = (t: any): number => {
@@ -2319,6 +2328,94 @@ function FollowUpTrackerView({
       }
     };
   }, [students, st5Data, behaviorData, selectedAffiliation]);
+
+  // คำนวณสรุปสุขภาพจิต (ST-5) แยกตามระดับสี และจำแนกตามครั้งที่ประเมิน (สำหรับทำรายงานกิจกรรม)
+  const mentalSummaryByRound = useMemo(() => {
+    const maxRoundFound = allRoundsData.reduce((max, r) => Math.max(max, r.roundNumber || 0), 0);
+    const availableRounds: { value: string; label: string; shortLabel: string; count: number }[] = [];
+
+    const latestItems = allRoundsData.filter(r => r.isLatest);
+    availableRounds.push({
+      value: 'latest',
+      label: `ครั้งล่าสุดของแต่ละคน (${latestItems.length} คน)`,
+      shortLabel: 'ครั้งล่าสุด',
+      count: latestItems.length
+    });
+
+    for (let r = 1; r <= maxRoundFound; r++) {
+      const roundItems = allRoundsData.filter(item => item.roundNumber === r);
+      availableRounds.push({
+        value: String(r),
+        label: `ประเมิน ST-5 ครั้งที่ ${r}${r === 1 ? ' (แรกเริ่ม)' : ''} (${roundItems.length} คน)`,
+        shortLabel: `ครั้งที่ ${r}`,
+        count: roundItems.length
+      });
+    }
+
+    const activeRecords =
+      mentalSummaryRound === 'latest'
+        ? latestItems
+        : allRoundsData.filter(item => String(item.roundNumber) === mentalSummaryRound);
+
+    const groups: Record<'Low' | 'Medium' | 'High' | 'Severe', any[]> = {
+      Low: [],
+      Medium: [],
+      High: [],
+      Severe: []
+    };
+
+    activeRecords.forEach(rec => {
+      const risk = rec.status?.risk as 'Low' | 'Medium' | 'High' | 'Severe';
+      if (risk && groups[risk]) {
+        groups[risk].push(rec);
+      }
+    });
+
+    const total = activeRecords.length;
+    const roundTitle =
+      mentalSummaryRound === 'latest'
+        ? 'ครั้งล่าสุดของแต่ละคน'
+        : `ประเมิน ST-5 ครั้งที่ ${mentalSummaryRound}`;
+
+    return {
+      maxRoundFound,
+      availableRounds,
+      total,
+      roundTitle,
+      groups
+    };
+  }, [allRoundsData, mentalSummaryRound]);
+
+  // ป้องกันกรณีเปลี่ยนสังกัดแล้วรอบที่เลือกไม่มีข้อมูล ให้รีเซ็ตกลับมาเป็น 'latest'
+  useEffect(() => {
+    if (
+      mentalSummaryRound !== 'latest' &&
+      !mentalSummaryByRound.availableRounds.some(r => r.value === mentalSummaryRound)
+    ) {
+      setMentalSummaryRound('latest');
+    }
+  }, [mentalSummaryByRound.availableRounds, mentalSummaryRound]);
+
+  const handleCopyMentalSummary = () => {
+    const { total, roundTitle, groups } = mentalSummaryByRound;
+    const pct = (n: number) => (total > 0 ? ((n / total) * 100).toFixed(1) : '0.0');
+    const affLabel = selectedAffiliation && selectedAffiliation !== 'all' ? ` (${selectedAffiliation})` : '';
+    const text = [
+      `สรุปผลคัดกรองสุขภาพจิต (ST-5) - ${roundTitle}${affLabel}`,
+      `จำนวนผู้เข้ารับการประเมินทั้งหมด: ${total} คน`,
+      `• สีเขียว (เครียดน้อย/ปกติ 0-4 คะแนน): ${groups.Low.length} คน (${pct(groups.Low.length)}%)`,
+      `• สีเหลือง (เครียดปานกลาง 5-7 คะแนน): ${groups.Medium.length} คน (${pct(groups.Medium.length)}%)`,
+      `• สีส้ม (เครียดมาก 8-9 คะแนน): ${groups.High.length} คน (${pct(groups.High.length)}%)`,
+      `• สีแดง (เครียดมากที่สุด 10-15 คะแนน): ${groups.Severe.length} คน (${pct(groups.Severe.length)}%)`
+    ].join('\n');
+
+    if (navigator?.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(() => {
+        setCopiedSummary(true);
+        setTimeout(() => setCopiedSummary(false), 2200);
+      }).catch(() => {});
+    }
+  };
 
   // ฟังก์ชันช่วยเหลือสำหรับตรวจสอบ Risk จาก calculateST5 (รองรับการแปลง Low, Medium, High, Severe)
   const isMatchingRisk = (riskField: string, filterVal: string) => {
@@ -2647,6 +2744,248 @@ function FollowUpTrackerView({
             <p className="text-[11px] text-teal-600 font-semibold mt-1">คะแนนความเครียดลดลง</p>
           </div>
         </div>
+      </div>
+
+      {/* 🎨 กล่องสรุปสุขภาพจิต (ST-5) แยกจำนวนนักเรียนตามระดับสี + ตัวกรองครั้งที่ประเมิน (สำหรับรายงานกิจกรรม) */}
+      <div className="bg-white p-5 md:p-6 rounded-[2rem] shadow-sm border border-slate-100 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-emerald-500 via-amber-400 to-rose-500 text-white flex items-center justify-center shadow-sm shrink-0">
+              <HeartPulse size={20} />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base md:text-lg font-black text-slate-800">
+                  สรุปสุขภาพจิต (ST-5) แยกตามระดับสี
+                </h3>
+                <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-200">
+                  {mentalSummaryByRound.roundTitle} • รวม {mentalSummaryByRound.total} คน
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                เลือกกรองตามครั้งที่ประเมินเพื่อดูสรุปยอดจำนวนนักเรียนแต่ละสีแบบชัดเจน สำหรับนำไปจัดทำรายงานกิจกรรม
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 bg-slate-50 p-1.5 rounded-xl border border-slate-200">
+              <span className="text-xs font-bold text-slate-600 pl-2 flex items-center gap-1 whitespace-nowrap">
+                <Filter size={13} className="text-indigo-500" /> ครั้งที่ประเมิน:
+              </span>
+              <select
+                value={mentalSummaryRound}
+                onChange={(e) => setMentalSummaryRound(e.target.value)}
+                aria-label="กรองสรุปสุขภาพจิตแยกสีตามครั้งที่ประเมิน"
+                className="bg-white px-3 py-1.5 rounded-lg text-xs font-bold text-slate-700 border border-slate-200 outline-none focus:ring-2 focus:ring-indigo-400 cursor-pointer"
+              >
+                {mentalSummaryByRound.availableRounds.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCopyMentalSummary}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 cursor-pointer ${
+                copiedSummary
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200'
+              }`}
+              title="คัดลอกสรุปยอดแต่ละสีเพื่อนำไปวางในรายงานกิจกรรม"
+            >
+              {copiedSummary ? <Check size={14} /> : <Copy size={14} />}
+              {copiedSummary ? 'คัดลอกสรุปยอดแล้ว' : 'คัดลอกสรุปยอด'}
+            </button>
+          </div>
+        </div>
+
+        {/* ปุ่มลัดสลับครั้งที่ประเมินอย่างรวดเร็ว */}
+        {mentalSummaryByRound.availableRounds.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-slate-400 mr-1">เลือกรอบประเมิน:</span>
+            {mentalSummaryByRound.availableRounds.map(opt => (
+              <button
+                key={`pill-${opt.value}`}
+                type="button"
+                onClick={() => setMentalSummaryRound(opt.value)}
+                className={`px-3 py-1 rounded-full text-xs font-bold transition border cursor-pointer ${
+                  mentalSummaryRound === opt.value
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-indigo-50 hover:text-indigo-700'
+                }`}
+              >
+                {opt.shortLabel} ({opt.count})
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* การ์ดจำนวนตัวเลขแยก 4 สี (เขียว / เหลือง / ส้ม / แดง) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            {
+              key: 'Low' as const,
+              colorName: 'สีเขียว',
+              levelLabel: 'เครียดน้อย (ปกติ)',
+              range: '0 - 4 คะแนน',
+              dot: 'bg-emerald-500',
+              cardBg: 'bg-emerald-50/70 hover:bg-emerald-50 border-emerald-200',
+              activeRing: 'ring-2 ring-emerald-500 bg-emerald-50',
+              countText: 'text-emerald-700',
+              badgeBg: 'bg-emerald-100 text-emerald-800 border-emerald-200'
+            },
+            {
+              key: 'Medium' as const,
+              colorName: 'สีเหลือง',
+              levelLabel: 'เครียดปานกลาง',
+              range: '5 - 7 คะแนน',
+              dot: 'bg-amber-400',
+              cardBg: 'bg-amber-50/70 hover:bg-amber-50 border-amber-200',
+              activeRing: 'ring-2 ring-amber-400 bg-amber-50',
+              countText: 'text-amber-700',
+              badgeBg: 'bg-amber-100 text-amber-800 border-amber-200'
+            },
+            {
+              key: 'High' as const,
+              colorName: 'สีส้ม',
+              levelLabel: 'เครียดมาก / สูง',
+              range: '8 - 9 คะแนน',
+              dot: 'bg-orange-500',
+              cardBg: 'bg-orange-50/70 hover:bg-orange-50 border-orange-200',
+              activeRing: 'ring-2 ring-orange-500 bg-orange-50',
+              countText: 'text-orange-700',
+              badgeBg: 'bg-orange-100 text-orange-800 border-orange-200'
+            },
+            {
+              key: 'Severe' as const,
+              colorName: 'สีแดง',
+              levelLabel: 'เครียดมากที่สุด',
+              range: '10 - 15 คะแนน',
+              dot: 'bg-rose-600',
+              cardBg: 'bg-rose-50/70 hover:bg-rose-50 border-rose-200',
+              activeRing: 'ring-2 ring-rose-500 bg-rose-50',
+              countText: 'text-rose-700',
+              badgeBg: 'bg-rose-100 text-rose-800 border-rose-200'
+            }
+          ].map(item => {
+            const list = mentalSummaryByRound.groups[item.key];
+            const count = list.length;
+            const pct = mentalSummaryByRound.total > 0 ? ((count / mentalSummaryByRound.total) * 100).toFixed(1) : '0.0';
+            const isExpanded = expandedColorGroup === item.key;
+
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setExpandedColorGroup(isExpanded ? null : item.key)}
+                className={`text-left p-4 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                  isExpanded ? item.activeRing : item.cardBg
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-black text-slate-700">
+                    <span className={`w-3 h-3 rounded-full ${item.dot} shadow-2xs shrink-0`} />
+                    {item.colorName}
+                  </span>
+                  <span className={`text-[11px] font-black px-2 py-0.5 rounded-full border ${item.badgeBg}`}>
+                    {pct}%
+                  </span>
+                </div>
+                <div>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className={`text-3xl font-black leading-none ${item.countText}`}>{count}</span>
+                    <span className="text-xs font-bold text-slate-500">คน</span>
+                  </div>
+                  <p className="text-xs font-bold text-slate-700 mt-1.5">{item.levelLabel}</p>
+                  <div className="flex items-center justify-between mt-0.5">
+                    <span className="text-[10px] font-medium text-slate-500">{item.range}</span>
+                    {count > 0 && (
+                      <span className="text-[10px] font-bold text-slate-500 underline decoration-dotted">
+                        {isExpanded ? 'ซ่อนรายชื่อ' : 'ดูรายชื่อ'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* แถบสัดส่วนสีรวม (Stacked Color Bar) */}
+        {mentalSummaryByRound.total > 0 && (
+          <div className="space-y-1.5">
+            <div className="h-3.5 w-full rounded-full overflow-hidden bg-slate-100 flex shadow-inner">
+              {[
+                { key: 'Low' as const, color: 'bg-emerald-500', label: 'สีเขียว (เครียดน้อย)' },
+                { key: 'Medium' as const, color: 'bg-amber-400', label: 'สีเหลือง (เครียดปานกลาง)' },
+                { key: 'High' as const, color: 'bg-orange-500', label: 'สีส้ม (เครียดมาก)' },
+                { key: 'Severe' as const, color: 'bg-rose-600', label: 'สีแดง (เครียดมากที่สุด)' }
+              ].map(seg => {
+                const count = mentalSummaryByRound.groups[seg.key].length;
+                const widthPct = (count / mentalSummaryByRound.total) * 100;
+                if (widthPct <= 0) return null;
+                return (
+                  <div
+                    key={seg.key}
+                    style={{ width: `${widthPct}%` }}
+                    className={`${seg.color} h-full transition-all duration-500`}
+                    title={`${seg.label}: ${count} คน (${widthPct.toFixed(1)}%)`}
+                  />
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-500 font-medium gap-2">
+              <span>
+                สรุปยอด ({mentalSummaryByRound.roundTitle}): เขียว <strong className="text-emerald-700">{mentalSummaryByRound.groups.Low.length}</strong> • เหลือง <strong className="text-amber-700">{mentalSummaryByRound.groups.Medium.length}</strong> • ส้ม <strong className="text-orange-700">{mentalSummaryByRound.groups.High.length}</strong> • แดง <strong className="text-rose-700">{mentalSummaryByRound.groups.Severe.length}</strong> (รวม <strong>{mentalSummaryByRound.total}</strong> คน)
+              </span>
+              <span className="text-[10px] text-slate-400">คลิกที่การ์ดสีเพื่อดูรายชื่อนักเรียนในกลุ่มนั้น</span>
+            </div>
+          </div>
+        )}
+
+        {/* รายชื่อนักเรียนแบบขยายเมื่อคลิกที่การ์ดสีใดสีหนึ่ง */}
+        {expandedColorGroup && (
+          <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 animate-in fade-in duration-200">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <p className="text-xs font-black text-slate-700">
+                รายชื่อนักเรียนกลุ่ม{' '}
+                {expandedColorGroup === 'Low' ? '🟢 สีเขียว (เครียดน้อย)' : expandedColorGroup === 'Medium' ? '🟡 สีเหลือง (เครียดปานกลาง)' : expandedColorGroup === 'High' ? '🟠 สีส้ม (เครียดมาก)' : '🔴 สีแดง (เครียดมากที่สุด)'}
+                {' '}— {mentalSummaryByRound.roundTitle} ({mentalSummaryByRound.groups[expandedColorGroup as 'Low' | 'Medium' | 'High' | 'Severe'].length} คน)
+              </p>
+              <button
+                type="button"
+                onClick={() => setExpandedColorGroup(null)}
+                className="text-xs font-bold text-slate-500 hover:text-rose-600 flex items-center gap-1 cursor-pointer"
+              >
+                <X size={14} /> ปิด
+              </button>
+            </div>
+            {mentalSummaryByRound.groups[expandedColorGroup as 'Low' | 'Medium' | 'High' | 'Severe'].length === 0 ? (
+              <p className="text-xs text-slate-400 text-center py-3">ไม่มีนักเรียนในกลุ่มสีนี้สำหรับรอบที่เลือก</p>
+            ) : (
+              <div className="flex flex-wrap gap-2 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                {mentalSummaryByRound.groups[expandedColorGroup as 'Low' | 'Medium' | 'High' | 'Severe'].map((rec: any, idx: number) => (
+                  <button
+                    key={`exp-${rec.id}-${idx}`}
+                    type="button"
+                    onClick={() => onSelectStudent && onSelectStudent(rec.student.id)}
+                    className="bg-white hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-700 flex items-center gap-2 shadow-2xs transition cursor-pointer"
+                  >
+                    <span>{idx + 1}. {rec.student.name}</span>
+                    <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600">
+                      {rec.score} คะแนน
+                    </span>
+                    <span className="text-[10px] font-medium text-slate-400">
+                      (ครั้งที่ {rec.roundNumber})
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 🟢 แถบสลับมุมมอง (Tabs) และกล่องเครื่องมือฟิลเตอร์ (Toolbar) */}
@@ -7281,10 +7620,21 @@ function SyncDashboard({ triggerAlert, triggerConfirm, st5Data, behaviorData }) 
 function ExecutiveAnalyticsDashboard({ users, st5Data, behaviorData, profile }) {
   const [selectedAffiliation, setSelectedAffiliation] = useState(profile.role === 'superadmin' ? 'all' : profile.affiliation);
   const [selectedUserFilter, setSelectedUserFilter] = useState('all');
+  const [selectedSt5Round, setSelectedSt5Round] = useState<string>('latest'); // 'latest', '1', '2', '3', ...
+  const [copiedSt5Summary, setCopiedSt5Summary] = useState(false);
   const [subTab, setSubTab] = useState('overview'); // overview, mental, behavior, policy
   const [selectedStudentForDetail, setSelectedStudentForDetail] = useState(null);
   const [viewingSt5Result, setViewingSt5Result] = useState(null);
   const [viewingBehaviorResult, setViewingBehaviorResult] = useState(null);
+
+  const getSafeTs = (t: any): number => {
+    if (!t) return 0;
+    if (typeof t === 'number') return t;
+    if (t?.toMillis && typeof t.toMillis === 'function') return t.toMillis();
+    if (t?.seconds) return t.seconds * 1000;
+    const d = new Date(t).getTime();
+    return isNaN(d) ? 0 : d;
+  };
 
   const baseStudents = users.filter(u => (['student', 'community'].includes(u.accountType) || u.role === 'user') && (profile.role === 'superadmin' || u.affiliation === profile.affiliation));
 
@@ -7312,15 +7662,64 @@ function ExecutiveAnalyticsDashboard({ users, st5Data, behaviorData, profile }) 
   const relevantSt5 = st5Data.filter(d => studentIds.has(d.uid) || studentIds.has(d.userId));
   const relevantBehaviors = behaviorData.filter(d => studentIds.has(d.targetUid));
 
+  // จัดเรียง ST-5 ของแต่ละคนตามเวลาเก่า -> ใหม่ (index 0 = ครั้งที่ 1) และคำนวณจำนวนรอบสูงสุด
+  const studentSt5Map = useMemo<Record<string, any[]>>(() => {
+    const map: Record<string, any[]> = {};
+    finalStudents.forEach(user => {
+      const list = relevantSt5
+        .filter(s => String(s.uid) === String(user.id) || String(s.userId) === String(user.id))
+        .sort((a, b) => getSafeTs(a.timestamp) - getSafeTs(b.timestamp));
+      map[user.id] = list;
+    });
+    return map;
+  }, [finalStudents, relevantSt5]);
+
+  const maxSt5Round = useMemo<number>(() => {
+    const allLists: any[][] = Object.values(studentSt5Map);
+    return allLists.reduce((max, arr) => Math.max(max, arr.length), 0);
+  }, [studentSt5Map]);
+
+  const st5RoundOptions = useMemo(() => {
+    const allLists: any[][] = Object.values(studentSt5Map);
+    const latestCount = allLists.filter(arr => arr.length > 0).length;
+    const opts = [
+      { value: 'latest', label: `ครั้งล่าสุดของแต่ละคน (${latestCount} คน)`, shortLabel: 'ครั้งล่าสุด', count: latestCount }
+    ];
+    for (let r = 1; r <= maxSt5Round; r++) {
+      const cnt = allLists.filter(arr => arr.length >= r).length;
+      opts.push({
+        value: String(r),
+        label: `ประเมิน ST-5 ครั้งที่ ${r}${r === 1 ? ' (แรกเริ่ม)' : ''} (${cnt} คน)`,
+        shortLabel: `ครั้งที่ ${r}`,
+        count: cnt
+      });
+    }
+    return opts;
+  }, [studentSt5Map, maxSt5Round]);
+
+  useEffect(() => {
+    if (selectedSt5Round !== 'latest' && !st5RoundOptions.some(o => o.value === selectedSt5Round)) {
+      setSelectedSt5Round('latest');
+    }
+  }, [st5RoundOptions, selectedSt5Round]);
+
+  const selectedRoundLabel =
+    selectedSt5Round === 'latest'
+      ? 'ครั้งล่าสุดของแต่ละคน'
+      : `ประเมิน ST-5 ครั้งที่ ${selectedSt5Round}`;
+
   const usersWithSt5 = new Set(relevantSt5.map(d => d.uid || d.userId)).size;
   const coverageSt5 = finalStudents.length > 0 ? (usersWithSt5 / finalStudents.length) * 100 : 0;
 
-  // Compile datasets for each student
+  // Compile datasets for each student (อ้างอิงตามครั้งที่ประเมิน ST-5 ที่เลือก)
   const aggregatedData = finalStudents.map(user => {
-    const uSt5 = relevantSt5.filter(s => s.uid === user.id || s.userId === user.id);
-    const latestSt5 = uSt5.length > 0 ? uSt5[0] : null;
-    const latestScore = latestSt5 ? latestSt5.score : null;
-    const sleepScore = (latestSt5 && latestSt5.answers && latestSt5.answers.length > 0) ? latestSt5.answers[0] : null;
+    const uSt5 = studentSt5Map[user.id] || [];
+    const targetSt5 =
+      selectedSt5Round === 'latest'
+        ? (uSt5.length > 0 ? uSt5[uSt5.length - 1] : null)
+        : (uSt5[Number(selectedSt5Round) - 1] || null);
+    const targetScore = targetSt5 !== null && targetSt5.score !== undefined ? Number(targetSt5.score) : null;
+    const sleepScore = (targetSt5 && targetSt5.answers && targetSt5.answers.length > 0) ? Number(targetSt5.answers[0]) : null;
 
     const uBeh = relevantBehaviors.filter(b => b.targetUid === user.id);
     
@@ -7343,9 +7742,9 @@ function ExecutiveAnalyticsDashboard({ users, st5Data, behaviorData, profile }) 
     return { 
       uid: user.id, 
       name: user.name, 
-      st5Score: latestScore, 
+      st5Score: targetScore, 
       sleepScore: sleepScore,
-      riskGroup: latestScore !== null ? calculateST5(latestScore).risk : 'N/A', 
+      riskGroup: targetScore !== null ? calculateST5(targetScore).risk : 'N/A', 
       totalBadBehaviors,
       totalGoodBehaviors,
       badCategories,
@@ -7546,6 +7945,18 @@ function ExecutiveAnalyticsDashboard({ users, st5Data, behaviorData, profile }) 
           </div>
         )}
         <div className="flex-1">
+          <label className="block text-xs font-bold text-slate-500 mb-1.5 pl-1">ตัวกรองครั้งที่ประเมินสุขภาพจิต (ST-5)</label>
+          <select
+            className="w-full p-3.5 border border-pink-200 rounded-2xl focus:ring-4 focus:ring-pink-500/20 focus:border-pink-400 outline-none bg-pink-50/40 hover:bg-white transition-all text-sm font-bold text-slate-700 cursor-pointer"
+            value={selectedSt5Round}
+            onChange={(e) => setSelectedSt5Round(e.target.value)}
+          >
+            {st5RoundOptions.map(opt => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+        </div>
+        <div className="flex-1">
           <label className="block text-xs font-bold text-slate-500 mb-1.5 pl-1">ตัวกรองเจาะลึกรายบุคคล (Individual View)</label>
           <select 
             className="w-full p-3.5 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-pink-500/20 focus:border-pink-400 outline-none bg-slate-50 hover:bg-white transition-all text-sm font-medium text-slate-700"
@@ -7646,22 +8057,96 @@ function ExecutiveAnalyticsDashboard({ users, st5Data, behaviorData, profile }) 
       {subTab === 'mental' && (
         <div className="space-y-6 md:space-y-8 animate-in fade-in">
            <div className="grid lg:grid-cols-2 gap-6">
-              {/* ST-5 Bar Chart */}
+              {/* ST-5 Bar Chart + Color-Coded Numeric Summary */}
               <div className="bg-white p-6 md:p-8 rounded-[2.5rem] shadow-sm border border-slate-100">
-                <h3 className="font-black text-base text-slate-800 flex items-center gap-2 mb-6"><BarChart3 className="text-teal-400"/> ST-5 Distribution (การกระจายตัวของความเครียด)</h3>
-                <div className="h-64">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <div>
+                    <h3 className="font-black text-base text-slate-800 flex items-center gap-2">
+                      <BarChart3 className="text-teal-400"/> ST-5 Distribution (สรุปสุขภาพจิตแยกตามสี)
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      อ้างอิง: <strong className="text-pink-600">{selectedRoundLabel}</strong> • จำนวนผู้ประเมินทั้งหมด <strong className="text-slate-700">{totalRisk} คน</strong>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <select
+                      value={selectedSt5Round}
+                      onChange={(e) => setSelectedSt5Round(e.target.value)}
+                      className="px-3 py-1.5 bg-pink-50 border border-pink-200 rounded-xl text-xs font-bold text-pink-700 outline-none focus:ring-2 focus:ring-pink-400 cursor-pointer"
+                    >
+                      {st5RoundOptions.map(opt => (
+                        <option key={`mental-opt-${opt.value}`} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const pct = (n: number) => (totalRisk > 0 ? ((n / totalRisk) * 100).toFixed(1) : '0.0');
+                        const summaryText = [
+                          `สรุปผลคัดกรอง ST-5 (${selectedRoundLabel}) รวม ${totalRisk} คน`,
+                          `• สีเขียว (เครียดน้อย): ${chartDataRisk[0].count} คน (${pct(chartDataRisk[0].count)}%)`,
+                          `• สีเหลือง (เครียดปานกลาง): ${chartDataRisk[1].count} คน (${pct(chartDataRisk[1].count)}%)`,
+                          `• สีส้ม (เครียดสูง): ${chartDataRisk[2].count} คน (${pct(chartDataRisk[2].count)}%)`,
+                          `• สีแดง (เครียดรุนแรง): ${chartDataRisk[3].count} คน (${pct(chartDataRisk[3].count)}%)`
+                        ].join('\n');
+                        if (navigator?.clipboard?.writeText) {
+                          navigator.clipboard.writeText(summaryText).then(() => {
+                            setCopiedSt5Summary(true);
+                            setTimeout(() => setCopiedSt5Summary(false), 2000);
+                          }).catch(() => {});
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1 cursor-pointer ${
+                        copiedSt5Summary ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {copiedSt5Summary ? <Check size={13} /> : <Copy size={13} />}
+                      {copiedSt5Summary ? 'คัดลอกแล้ว' : 'คัดลอกยอด'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* การ์ดสรุปยอดจำนวนนักเรียนแต่ละสีอย่างชัดเจน */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-5">
+                  {[
+                    { label: 'สีเขียว', sub: 'เครียดน้อย', count: chartDataRisk[0].count, box: 'bg-emerald-50 border-emerald-200', num: 'text-emerald-700', dot: 'bg-emerald-500' },
+                    { label: 'สีเหลือง', sub: 'ปานกลาง', count: chartDataRisk[1].count, box: 'bg-amber-50 border-amber-200', num: 'text-amber-700', dot: 'bg-yellow-400' },
+                    { label: 'สีส้ม', sub: 'เครียดสูง', count: chartDataRisk[2].count, box: 'bg-orange-50 border-orange-200', num: 'text-orange-700', dot: 'bg-orange-500' },
+                    { label: 'สีแดง', sub: 'รุนแรง', count: chartDataRisk[3].count, box: 'bg-rose-50 border-rose-200', num: 'text-rose-700', dot: 'bg-red-500' },
+                  ].map((c, idx) => {
+                    const pct = totalRisk > 0 ? ((c.count / totalRisk) * 100).toFixed(1) : '0.0';
+                    return (
+                      <div key={idx} className={`p-3 rounded-2xl border ${c.box} flex flex-col justify-between`}>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-black text-slate-700 flex items-center gap-1.5">
+                            <span className={`w-2.5 h-2.5 rounded-full ${c.dot}`} /> {c.label}
+                          </span>
+                          <span className="text-[10px] font-bold text-slate-500">{pct}%</span>
+                        </div>
+                        <div className="mt-1.5 flex items-baseline gap-1">
+                          <span className={`text-2xl font-black leading-none ${c.num}`}>{c.count}</span>
+                          <span className="text-[11px] font-bold text-slate-500">คน</span>
+                        </div>
+                        <span className="text-[10px] font-medium text-slate-500 mt-0.5">{c.sub}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="h-56">
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={chartDataRisk} layout="vertical" margin={{ top: 0, right: 20, left: 0, bottom: 0 }}>
+                    <BarChart data={chartDataRisk} layout="vertical" margin={{ top: 0, right: 56, left: 0, bottom: 0 }}>
                       <XAxis type="number" hide />
-                      <YAxis dataKey="name" type="category" axisLine={false} tickLine={false} fontSize={12} fontWeight="bold" fill="#64748b" width={110}/>
-                      <Tooltip cursor={{fill: '#f8fafc'}} contentStyle={{borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)'}}/>
-                      <Bar dataKey="count" radius={[0, 16, 16, 0]} barSize={28}>
+                      <YAxis dataKey="name" type="category" axisLine={false} tickLine={false} fontSize={12} fontWeight="bold" fill="#64748b" width={115}/>
+                      <Tooltip formatter={(val: any) => [`${val} คน`, 'จำนวนนักเรียน']} cursor={{fill: '#f8fafc'}} contentStyle={{borderRadius: '16px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)'}}/>
+                      <Bar dataKey="count" radius={[0, 16, 16, 0]} barSize={26}>
                         {chartDataRisk.map((entry, index) => <Cell key={`cell-${index}`} fill={entry.fill} />)}
+                        <LabelList dataKey="count" position="right" formatter={(v: any) => `${v} คน`} style={{ fill: '#334155', fontSize: 12, fontWeight: 800 }} />
                       </Bar>
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
-                <p className="text-xs text-slate-500 text-center mt-2 px-2">แผนภูมิแสดงสัดส่วนของเยาวชนในแต่ละระดับความเครียด เพื่อใช้ประเมินสถานการณ์สุขภาพจิตโดยรวม</p>
+                <p className="text-xs text-slate-500 text-center mt-2 px-2">แผนภูมิแสดงสัดส่วนและจำนวนนักเรียนในแต่ละระดับความเครียด ({selectedRoundLabel})</p>
                 <div className="mt-4 p-4 bg-teal-50/50 rounded-2xl border border-teal-100">
                   <p className="text-sm font-medium text-teal-800">{st5Interpretation}</p>
                 </div>
@@ -9091,8 +9576,18 @@ function BehaviorForm({ targetUser, onDone, initialData, st5History = [], behavi
 // ==========================================
 function ExecutiveSummaryReport({ users, st5Data, behaviorData, profile }) {
   const [reportTab, setReportTab] = useState('kpi');
+  const [selectedSt5Round, setSelectedSt5Round] = useState<string>('latest'); // 'latest', '1', '2', '3', ...
   const [isExporting, setIsExporting] = useState(false);
   const printRef = useRef(null);
+
+  const getSafeTsExec = (t: any): number => {
+    if (!t) return 0;
+    if (typeof t === 'number') return t;
+    if (t?.toMillis && typeof t.toMillis === 'function') return t.toMillis();
+    if (t?.seconds) return t.seconds * 1000;
+    const d = new Date(t).getTime();
+    return isNaN(d) ? 0 : d;
+  };
 
   // --- Data Processing ---
   const students = users.filter(u => ['student', 'community'].includes(u.accountType) || u.role === 'user');
@@ -9152,7 +9647,37 @@ function ExecutiveSummaryReport({ users, st5Data, behaviorData, profile }) {
     };
   }).sort((a, b) => b.students - a.students);
 
-  // ST-5 Chart Data (Aligned with Executive Dashboard - latest evaluation per user)
+  // ST-5 Chart Data แยกตามครั้งที่ประเมิน (เรียงเวลาเก่า -> ใหม่: index 0 = ครั้งที่ 1)
+  const studentSt5ChronoMap: Record<string, any[]> = {};
+  let execMaxRound = 0;
+  students.forEach(user => {
+    const uSt5 = st5Linked
+      .filter(s => String(s.uid) === String(user.id) || String(s.userId) === String(user.id))
+      .sort((a, b) => getSafeTsExec(a.timestamp) - getSafeTsExec(b.timestamp));
+    studentSt5ChronoMap[user.id] = uSt5;
+    if (uSt5.length > execMaxRound) execMaxRound = uSt5.length;
+  });
+
+  const execRoundOptions = [
+    {
+      value: 'latest',
+      label: `ครั้งล่าสุดของแต่ละคน (${Object.values(studentSt5ChronoMap).filter(a => a.length > 0).length} คน)`
+    },
+    ...Array.from({ length: execMaxRound }, (_, idx) => {
+      const r = idx + 1;
+      const cnt = Object.values(studentSt5ChronoMap).filter(a => a.length >= r).length;
+      return {
+        value: String(r),
+        label: `ประเมิน ST-5 ครั้งที่ ${r}${r === 1 ? ' (แรกเริ่ม)' : ''} (${cnt} คน)`
+      };
+    })
+  ];
+
+  const execSelectedRoundLabel =
+    selectedSt5Round === 'latest'
+      ? 'ผลการประเมินครั้งล่าสุดของแต่ละบุคคล'
+      : `ผลการประเมิน ST-5 ครั้งที่ ${selectedSt5Round}`;
+
   let riskCounts = {
     'Low': 0,
     'Medium': 0,
@@ -9162,10 +9687,15 @@ function ExecutiveSummaryReport({ users, st5Data, behaviorData, profile }) {
   let validSt5Count = 0;
 
   students.forEach(user => {
-    const uSt5 = st5Linked.filter(s => s.uid === user.id || s.userId === user.id);
-    if (uSt5.length > 0) {
-      const latestScore = uSt5[0].score;
-      const risk = calculateST5(latestScore).risk;
+    const uSt5 = studentSt5ChronoMap[user.id] || [];
+    const targetRecord =
+      selectedSt5Round === 'latest'
+        ? (uSt5.length > 0 ? uSt5[uSt5.length - 1] : null)
+        : (uSt5[Number(selectedSt5Round) - 1] || null);
+
+    if (targetRecord) {
+      const targetScore = Number(targetRecord.score) || 0;
+      const risk = calculateST5(targetScore).risk;
       if (riskCounts[risk] !== undefined) {
         riskCounts[risk]++;
         validSt5Count++;
@@ -9182,8 +9712,8 @@ function ExecutiveSummaryReport({ users, st5Data, behaviorData, profile }) {
   
   const maxSt5Level = st5PieData.length > 0 ? st5PieData.reduce((max, current) => current.value > (max?.value || 0) ? current : max, st5PieData[0]) : null;
   const st5PieInterpretation = validSt5Count === 0 
-    ? 'การแปรผล: ยังไม่มีข้อมูลการประเมิน ST-5'
-    : `การแปรผล: เยาวชนส่วนใหญ่อยู่ในกลุ่ม "${maxSt5Level?.name || 'ไม่มีข้อมูล'}" คิดเป็น ${Math.round((maxSt5Level?.value / validSt5Count) * 100)}% ของผู้รับการประเมินทั้งหมด`;
+    ? `การแปรผล: ยังไม่มีข้อมูลการประเมิน ST-5 (${execSelectedRoundLabel})`
+    : `การแปรผล (${execSelectedRoundLabel}): เยาวชนส่วนใหญ่อยู่ในกลุ่ม "${maxSt5Level?.name || 'ไม่มีข้อมูล'}" จำนวน ${maxSt5Level?.value || 0} คน คิดเป็น ${Math.round(((maxSt5Level?.value || 0) / validSt5Count) * 100)}% จากผู้ประเมินทั้งหมด ${validSt5Count} คน`;
 
   const barData = tableData.slice(0, 5);
   const maxAffiliation = barData[0];
@@ -9514,13 +10044,59 @@ function ExecutiveSummaryReport({ users, st5Data, behaviorData, profile }) {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
           <div className="space-y-4">
-            <h3 className="text-base font-bold text-slate-700 flex items-center gap-2">
-              <PieChart size={18} className="text-indigo-500" /> สัดส่วนระดับความเครียด
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-700 flex items-center gap-2">
+                <PieChart size={18} className="text-indigo-500" /> สัดส่วนระดับความเครียด
+              </h3>
+              {isPrint ? (
+                <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-200">
+                  {execSelectedRoundLabel} ({validSt5Count} คน)
+                </span>
+              ) : (
+                <select
+                  value={selectedSt5Round}
+                  onChange={(e) => setSelectedSt5Round(e.target.value)}
+                  aria-label="กรองครั้งที่ประเมิน ST-5"
+                  className="bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-bold rounded-xl px-3 py-1.5 outline-none focus:ring-2 focus:ring-indigo-400 cursor-pointer"
+                >
+                  {execRoundOptions.map(opt => (
+                    <option key={`exec-opt-${opt.value}`} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {/* การ์ดสรุปจำนวนแต่ละสี (เขียว/เหลือง/ส้ม/แดง) ชัดเจนสำหรับรายงาน */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {[
+                { label: 'สีเขียว', sub: 'เครียดน้อย', count: riskCounts.Low, box: 'bg-emerald-50 border-emerald-200', num: 'text-emerald-700', dot: 'bg-emerald-500' },
+                { label: 'สีเหลือง', sub: 'ปานกลาง', count: riskCounts.Medium, box: 'bg-amber-50 border-amber-200', num: 'text-amber-700', dot: 'bg-yellow-400' },
+                { label: 'สีส้ม', sub: 'เครียดสูง', count: riskCounts.High, box: 'bg-orange-50 border-orange-200', num: 'text-orange-700', dot: 'bg-orange-500' },
+                { label: 'สีแดง', sub: 'รุนแรง', count: riskCounts.Severe, box: 'bg-rose-50 border-rose-200', num: 'text-rose-700', dot: 'bg-red-500' }
+              ].map((c, idx) => {
+                const pct = validSt5Count > 0 ? ((c.count / validSt5Count) * 100).toFixed(1) : '0.0';
+                return (
+                  <div key={`exec-c-${idx}`} className={`${isPrint ? 'p-1.5' : 'p-2.5'} rounded-xl border ${c.box}`}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-black text-slate-700 flex items-center gap-1">
+                        <span className={`w-2 h-2 rounded-full ${c.dot}`} /> {c.label}
+                      </span>
+                      <span className="text-[9px] font-bold text-slate-500">{pct}%</span>
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-1">
+                      <span className={`${isPrint ? 'text-base' : 'text-xl'} font-black leading-none ${c.num}`}>{c.count}</span>
+                      <span className="text-[10px] font-bold text-slate-500">คน</span>
+                    </div>
+                    <div className="text-[9px] text-slate-500 font-medium">{c.sub}</div>
+                  </div>
+                );
+              })}
+            </div>
+
             <div className="h-64 bg-slate-50/50 rounded-2xl p-2 border border-slate-100 flex items-center justify-center">
               {isPrint ? (
                 <RechartsPieChart width={300} height={250}>
-                  <Pie data={st5PieData} cx={150} cy={120} innerRadius={45} outerRadius={70} paddingAngle={2} dataKey="value" label={({name, percent}) => `${name} ${(percent * 100).toFixed(0)}%`} labelLine={false} style={{fontSize: '11px', fontWeight: 'bold'}} isAnimationActive={false}>
+                  <Pie data={st5PieData} cx={150} cy={120} innerRadius={45} outerRadius={70} paddingAngle={2} dataKey="value" label={({name, value, percent}) => `${name} ${value} คน (${(percent * 100).toFixed(0)}%)`} labelLine={false} style={{fontSize: '10px', fontWeight: 'bold'}} isAnimationActive={false}>
                     {st5PieData.map((entry, index) => (
                       <Cell key={`cell-${index}`} fill={entry.fill} />
                     ))}
@@ -9529,17 +10105,17 @@ function ExecutiveSummaryReport({ users, st5Data, behaviorData, profile }) {
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
                   <RechartsPieChart>
-                    <Pie data={st5PieData} cx="50%" cy="50%" innerRadius={45} outerRadius={70} paddingAngle={2} dataKey="value" label={({name, percent}) => `${name} ${(percent * 100).toFixed(0)}%`} labelLine={false} style={{fontSize: '11px', fontWeight: 'bold'}} isAnimationActive={false}>
+                    <Pie data={st5PieData} cx="50%" cy="50%" innerRadius={45} outerRadius={70} paddingAngle={2} dataKey="value" label={({name, value, percent}) => `${name} ${value} คน (${(percent * 100).toFixed(0)}%)`} labelLine={false} style={{fontSize: '11px', fontWeight: 'bold'}} isAnimationActive={false}>
                       {st5PieData.map((entry, index) => (
                         <Cell key={`cell-${index}`} fill={entry.fill} />
                       ))}
                     </Pie>
-                    <Tooltip />
+                    <Tooltip formatter={(val: any) => [`${val} คน`, 'จำนวนนักเรียน']} />
                   </RechartsPieChart>
                 </ResponsiveContainer>
               )}
             </div>
-            <p className="text-xs text-slate-500 text-center px-4">กราฟแสดงสัดส่วนระดับความเครียดของเยาวชน (อ้างอิงจากผลการประเมินล่าสุดของแต่ละบุคคล) โดยแบ่งตามเกณฑ์ของกรมสุขภาพจิต</p>
+            <p className="text-xs text-slate-500 text-center px-4">กราฟแสดงสัดส่วนระดับความเครียดของเยาวชน ({execSelectedRoundLabel} • รวม {validSt5Count} คน) โดยแบ่งตามเกณฑ์ของกรมสุขภาพจิต</p>
             <div className={`mt-4 p-4 bg-indigo-50/50 rounded-2xl border border-indigo-100 ${isPrint ? '!p-2 !mt-2' : ''}`}>
               <p className={`${isPrint ? 'text-xs' : 'text-sm'} font-medium text-indigo-800`}>{st5PieInterpretation}</p>
             </div>
